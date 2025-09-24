@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+  <meta charset="UTF-8">
+  <title>パチスロ役停止制御</title>
+  <style>
+    body {
+      margin: 0;
+      background: #000;
+    }
+
+    canvas {
+      display: block;
+      margin: auto;
+    }
+  </style>
+</head>
+
+<body>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/7.3.1/pixi.min.js"></script>
+  <script src="lottery.js"></script>
+  <script>
+    const app = new PIXI.Application({ width: 550, height: 800, transparent: true });
+    document.body.appendChild(app.view);
+
+    const reelImages = ["image/reel1.png", "image/reel2.png", "image/reel3.png"];
+    const frameImage = "image/frame.png";
+
+    const symbolHeight = 55;
+    const reelWidth = 117;
+    const reelWindowY = 335;
+    const visibleSlots = 3;
+    var yaku = "ハズレ"
+
+    // 停止位置配列（ピクセル）
+    const stopPositions = [
+      [0, 52, 97, 142, 187, 232, 277, 322, 367, 412, 457, 502, 547, 592, 637, 682, 727, 772, 817, 862, 907],
+      [0, 52, 100, 142, 187, 232, 277, 322, 367, 412, 457, 502, 547, 592, 637, 682, 727, 772, 817, 862, 907],
+      [0, 52, 97, 142, 187, 232, 277, 322, 367, 412, 457, 502, 547, 592, 637, 682, 727, 772, 817, 862, 907]
+    ];
+
+    // リプレイ成立時の停止インデックス候補（各リール）
+    const replayStops = [
+      [1, 4, 7, 11, 14, 17], // リール1
+      [2, 7, 12, 17], // リール2
+      [0]  // リール3はthirdStopMapで決定
+    ];
+
+    // 第三リール候補マップ（リプレイ）
+    const thirdStopMap = {
+      1: [2, 5, 10, 12, 15, 20],
+      4: [1, 4, 9, 11, 14, 19],
+      7: [1, 4, 9, 11, 14, 19],
+      11: [2, 5, 10, 12, 15, 20],
+      14: [1, 4, 9, 11, 14, 19],
+      17: [1, 4, 9, 11, 14, 19],
+    };
+
+    // ベル停止インデックス候補
+    const bellStops = [
+      [1, 6, 11, 16], // リール1
+      [4, 9, 14, 19], // リール2
+      [0]  // リール3
+    ];
+
+    // 第三リール候補マップ（ベル用）
+    const thirdBellMap = {
+      1: [2, 7, 12, 17],
+      6: [2, 7, 12, 17],
+      11: [2, 7, 12, 17],
+      16: [2, 7, 12, 17]
+    };
+
+    const reels = [];
+    const spinning = [true, true, true];
+    const stopping = [false, false, false];
+    const speed = 20;
+
+    // 現在の停止候補インデックス
+    const currentStopIndex = [0, 0, 0];
+
+    // -----------------------------
+    // 画面上に表示するテキスト
+    const style = new PIXI.TextStyle({
+      fontFamily: "Arial",
+      fontSize: 48,
+      fill: "yellow",
+      stroke: "#000000",
+      strokeThickness: 4,
+      dropShadow: true,
+      dropShadowColor: "#000000",
+      dropShadowDistance: 3,
+    });
+
+    const yakuText = new PIXI.Text("ハズレ", style);
+    yakuText.x = 180; // 画面中央あたり
+    yakuText.y = 200;
+
+    // -----------------------------
+
+    PIXI.Assets.load([...reelImages, frameImage]).then(() => {
+
+      // リール生成
+      for (let i = 0; i < 3; i++) {
+        const container = new PIXI.Container();
+        const sprite1 = PIXI.Sprite.from(reelImages[i]);
+        const sprite2 = PIXI.Sprite.from(reelImages[i]);
+        sprite1.scale.set(1.3);
+        sprite2.scale.set(1.3);
+        container.addChild(sprite1, sprite2);
+        container.x = i * (reelWidth + 5) + 90;
+        container.y = 0;
+
+        const mask = new PIXI.Graphics();
+        mask.beginFill(0xffffff);
+        mask.drawRect(0, reelWindowY, reelWidth, symbolHeight * visibleSlots);
+        mask.endFill();
+        container.addChild(mask); container.mask = mask;
+
+        reels.push({ container, sprite1, sprite2, positionY: 0, targetY: null });
+        app.stage.addChild(container);
+      }
+
+      // フレーム
+      const frame = PIXI.Sprite.from(frameImage); frame.x = 0; frame.y = 0; app.stage.addChild(frame);
+
+      // 無限スクロール + 停止処理
+      app.ticker.add((delta) => {
+        reels.forEach((reel, i) => {
+          if (spinning[i]) {
+            if (stopping[i] && reel.targetY !== null) {
+              const step = speed * delta;
+              if (reel.positionY + step >= reel.targetY) {
+                reel.positionY = reel.targetY;
+                spinning[i] = false; stopping[i] = false; reel.targetY = null;
+              } else {
+                reel.positionY += step;
+              }
+            } else {
+              reel.positionY += speed * delta;
+            }
+
+            const h = reel.sprite1.height;
+            reel.sprite1.y = reelWindowY + (reel.positionY % h);
+            reel.sprite2.y = reel.sprite1.y - h;
+          }
+        });
+      });
+
+      app.stage.addChild(yakuText);
+
+      function stopReel(i, role = "リプレイ") {
+        if (!spinning[i] || stopping[i]) return;
+        stopping[i] = true;
+        const reel = reels[i];
+
+        let stopIdx;
+
+        if (role === "リプレイ") {
+          if (i === 0) {
+            currentStopIndex[i] = (currentStopIndex[i] + 1) % replayStops[i].length;
+            stopIdx = replayStops[i][currentStopIndex[i]];
+            firstStopIndex = stopIdx;
+          } else if (i === 2 && firstStopIndex !== null) {
+            const candidates = thirdStopMap[firstStopIndex] || replayStops[i];
+            currentStopIndex[i] = (currentStopIndex[i] + 1) % candidates.length;
+            stopIdx = candidates[currentStopIndex[i]];
+          } else {
+            currentStopIndex[i] = (currentStopIndex[i] + 1) % replayStops[i].length;
+            stopIdx = replayStops[i][currentStopIndex[i]];
+          }
+        } else if (role === "ベル") {
+          if (i === 0) {
+            currentStopIndex[i] = (currentStopIndex[i] + 1) % bellStops[i].length;
+            stopIdx = bellStops[i][currentStopIndex[i]];
+            firstStopIndex = stopIdx;
+          } else if (i === 2 && firstStopIndex !== null) {
+            const candidates = thirdBellMap[firstStopIndex] || bellStops[i];
+            currentStopIndex[i] = (currentStopIndex[i] + 1) % candidates.length;
+            stopIdx = candidates[currentStopIndex[i]];
+          } else {
+            currentStopIndex[i] = (currentStopIndex[i] + 1) % bellStops[i].length;
+            stopIdx = bellStops[i][currentStopIndex[i]];
+          }
+        } else {
+          // todo 上記以外の役はとりあえず止める
+          stopIdx = currentStopIndex[i];
+          firstStopIndex = stopIdx;
+        }
+        reel.targetY = stopPositions[i][stopIdx];
+      }
+
+
+      // キーイベント
+      window.addEventListener('keydown', (e) => {
+        switch (e.key) {
+          case 'ArrowLeft': stopReel(0, yaku); break;
+          case 'ArrowDown': stopReel(1, yaku); break;
+          case 'ArrowRight': stopReel(2, yaku); break;
+          case 'ArrowUp':
+            if (!spinning.includes(true) && !stopping.includes(true)) {
+              yaku = startReels();
+              yakuText.text = yaku;
+              spinning[0] = spinning[1] = spinning[2] = true;
+            }
+            break;
+        }
+      });
+
+    });
+  </script>
+</body>
+
+</html>
